@@ -2,9 +2,9 @@
 
 A simple Gemini Live–style voice assistant. The user presses start, the agent listens all the time, answers by voice, and can be interrupted mid-sentence. Conversations are saved so context carries across sessions. Users can register **people** (e.g. "Mother", also called "Amma") so the agent understands who they mean.
 
-> **Status:** design only, nothing built yet. Model names, event names and limits come from OpenAI's Realtime API and change over time. Check them against the current OpenAI docs before implementing.
+> **Status:** implemented MVP. Uses the **Gemini Live API** over WebSocket with Supabase Edge Functions and Postgres.
 >
-> **Task capture** (personal/work tasks by voice, the `tasks` table and the agent tools) is documented in [TASKS.md](TASKS.md).
+> **Task capture** (personal/work tasks by voice, the `tasks` table and the agent tools) is documented in [TASKS.md](TASKS.md). **Edge Function API** contracts and flows are documented in [api/README.md](api/README.md).
 
 ---
 
@@ -31,14 +31,13 @@ A simple Gemini Live–style voice assistant. The user presses start, the agent 
 | Layer | Choice | Notes |
 |---|---|---|
 | Frontend | **Next.js (App Router) + TypeScript** | All voice code runs in client components |
-| UI | **shadcn/ui + Tailwind CSS** | Plus **AI Elements** for the transcript view. The voice orb is custom-built (Web Audio + CSS/canvas) |
-| Auth | **Supabase Auth** (email+password underneath) | Username → made-up email, PIN = password |
+| UI | **shadcn/ui + Tailwind CSS** | Custom voice orb and transcript view |
+| Auth | **Supabase Auth** (PIN-only login) | 6-digit PIN → `pin-login` Edge Function → `signInWithPassword` |
 | Database | **Supabase Postgres** | Row-level security (RLS) on every table |
-| Backend | **Supabase Edge Functions** (Deno) | Short request/response jobs only |
-| Voice model | **OpenAI Realtime**, `gpt-realtime-2.1-mini` for development | Set via env var. Confirm the exact model ID |
-| Transport | **WebRTC** from browser to OpenAI | Browser echo cancellation, server-side interruption handling |
-| Transcription | OpenAI transcription model (cheap tier) | For user-speech transcripts and alias enrollment |
-| Summaries | Cheap OpenAI text model | Rolling conversation summaries |
+| Backend | **Supabase Edge Functions** (Deno) | Short request/response jobs only (`realtime-session`, `agent-tool`, `enroll-alias`, `pin-login`) |
+| Voice model | **Gemini Live API** (`GEMINI_LIVE_MODEL`, default `gemini-4-live`) | Voice `GEMINI_LIVE_VOICE` (default `Aoede`), set via env var |
+| Transport | **WebSocket** (`BidiGenerateContentConstrained`) from browser to Gemini | Ephemeral token minted by `realtime-session`, browser echo cancellation, server-side interruption handling |
+| Transcription | Gemini Live `inputAudioTranscription` & `outputAudioTranscription` | `customVocabulary` seeded with people names/aliases and Singlish words; `enroll-alias` transcribes spoken name clips |
 
 ---
 
@@ -46,14 +45,14 @@ A simple Gemini Live–style voice assistant. The user presses start, the agent 
 
 Supabase Edge Functions are **short-lived** and can't hold a voice connection open for minutes.
 
-**Solution: the browser holds the live connection to OpenAI directly.** The backend never handles audio. Edge Functions only:
+**Solution: the browser holds the live WebSocket connection to the Gemini Live API directly.** The backend never handles live audio. Edge Functions only:
 
-1. create a short-lived **ephemeral key** with the session settings fixed on the server,
-2. load and save conversation context,
-3. run tool calls the model asks for,
-4. summarize conversations.
+1. create a short-lived **ephemeral token** (`realtime-session`) with the session settings, system prompt, and tools locked on the server,
+2. run task tool calls the model asks for (`agent-tool`),
+3. transcribe spoken name/alias clips during People enrollment (`enroll-alias`),
+4. handle PIN-only sign-in (`pin-login`).
 
-Each of these finishes in a few seconds. The real `OPENAI_API_KEY` never leaves Supabase secrets.
+Each of these finishes in a few seconds. The real `GEMINI_API_KEY` never leaves Supabase secrets.
 
 ---
 
@@ -62,39 +61,31 @@ Each of these finishes in a few seconds. The real `OPENAI_API_KEY` never leaves 
 ```mermaid
 flowchart LR
   subgraph Browser["Browser (Next.js client)"]
-    MIC[Mic] --> PC[RTCPeerConnection]
-    PC --> SPK[Speaker]
-    PC <--> DC[Data channel<br/>oai-events]
-    DC --> RC[RealtimeClient]
-    RC --> SM[SessionManager]
-    RC --> TS[TranscriptSync]
-    RC --> TOOLS[Tool router]
-    RC --> UI[UI: orb, transcript, status]
+    MIC[Mic] --> WS[WebSocket<br/>BidiGenerateContentConstrained]
+    WS --> SPK[Speaker]
+    WS --> UI[UI: orb, transcript, tasks, people]
   end
 
   subgraph Supabase
     AUTH[Auth]
     EF1[fn: realtime-session]
-    EF2[fn: end-session]
-    EF3[fn: summarize-conversation]
-    EF4[fn: tool-call]
-    EF5[fn: enroll-alias]
+    EF2[fn: agent-tool]
+    EF3[fn: enroll-alias]
+    EF4[fn: pin-login]
     DB[(Postgres + RLS)]
   end
 
-  OAI[OpenAI Realtime API]
-  OAIT[OpenAI transcription / text models]
+  GEM[Gemini Live API]
+  GEM_REST[Gemini API]
 
-  SM -- "1. get ephemeral key" --> EF1
-  EF1 -- "client_secrets" --> OAI
-  PC -- "2. SDP offer/answer + media" --> OAI
-  TS -- "3. insert messages (RLS)" --> DB
-  TOOLS --> EF4
-  SM --> EF2
-  EF1 & EF2 & EF3 & EF4 --> DB
-  EF2 --> EF3
-  EF3 --> OAIT
-  EF5 --> OAIT
+  Browser -- "1. get ephemeral token" --> EF1
+  EF1 -- "auth_tokens" --> GEM_REST
+  WS -- "2. live audio + tool calls" --> GEM
+  Browser -- "3. tool calls" --> EF2
+  Browser -- "4. alias audio" --> EF3
+  EF3 --> GEM_REST
+  EF1 & EF2 & EF4 --> DB
+  Browser -- "PIN sign-in" --> EF4
   Browser --> AUTH
 ```
 
