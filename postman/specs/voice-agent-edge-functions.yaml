@@ -1,0 +1,702 @@
+openapi: 3.1.0
+info:
+  title: Voice Agent Edge Functions
+  version: 1.0.0
+  summary: Supabase Edge Functions behind the Voice Agent web and mobile apps.
+  description: |
+    Supabase Edge Functions behind the Voice Agent: a voice-based personal
+    assistant that turns what the user says into personal and work tasks.
+
+    **This spec is the contract for client developers (web, iOS, Android).**
+    It is kept in sync with `supabase/functions/*/index.ts`; see AGENTS.md
+    for the update rules. Flows that span several calls (sign-in, the live
+    voice session, tool calls) are described step by step in
+    `docs/api/README.md`.
+
+    ## Authentication
+    Every request needs the project's **publishable key** in the `apikey`
+    header. All functions except `pin-login` also need the signed-in user's
+    **access token** (`Authorization: Bearer <access_token>`), obtained from
+    `pin-login`. Supabase client SDKs (supabase-js, supabase-swift,
+    supabase-kt, supabase_flutter) add both headers automatically when you
+    call `functions.invoke(...)` after `auth.setSession(...)`.
+
+    ## Errors
+    Failed requests return a JSON body `{ "error": "<human-readable message>" }`
+    with a 4xx/5xx status. Exception: `agent-tool` reports tool problems as
+    `200` with `output.error`, because that text is meant for the voice model.
+    Authentication failures (401) are produced by the Supabase platform or
+    the auth wrapper and may use a different JSON shape; treat any 401 as
+    "sign in again".
+  contact:
+    name: Voice Agent maintainers
+servers:
+  - url: https://{projectRef}.supabase.co/functions/v1
+    description: Supabase project
+    variables:
+      projectRef:
+        default: efojfxxexmamikeejadh
+        description: Supabase project ref (Dashboard → Project Settings).
+  - url: http://127.0.0.1:54321/functions/v1
+    description: Local `supabase functions serve`
+tags:
+  - name: Auth
+    description: Sign-in.
+  - name: Voice session
+    description: Starting and resuming the live voice conversation.
+  - name: People
+    description: Helpers for the People screen.
+  - name: Tasks
+    description: Task tools the voice model calls (forwarded by the client).
+security:
+  - publishableKey: []
+    userToken: []
+
+paths:
+  /pin-login:
+    post:
+      tags: [Auth]
+      operationId: pinLogin
+      summary: Sign in with a PIN
+      description: |
+        Signs the user in with their 6-digit PIN alone (PINs are unique per user).
+        Returns a Supabase session; pass it to `supabase.auth.setSession(...)`
+        and the SDK will refresh it from then on.
+
+        **Rate limits:** 10 failed attempts per IP and 100 failed attempts in
+        total per 15 minutes; beyond that the function answers `429`. Each
+        wrong PIN also takes about 0.6 s to answer.
+      security:
+        - publishableKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PinLoginRequest"
+            example:
+              pin: "042817"
+      responses:
+        "200":
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PinLoginResponse"
+              example:
+                access_token: eyJhbGciOiJFUzI1NiIsImtpZCI6...
+                refresh_token: v2-1f3c9a7d8e
+        "400":
+          description: "The PIN is missing or not 6 digits. Handling: fix input; do not retry as is."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: Enter your 6-digit PIN. }
+        "401":
+          description: "No user has this PIN. Handling: ask the user to re-enter it. Each failure counts toward the rate limit."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: Invalid PIN. }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+        "429":
+          description: "Too many failed attempts (fixed 15-minute window; no Retry-After header). Handling: stop retrying and tell the user to wait 15 minutes."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: Too many attempts. Try again in 15 minutes. }
+        "500": { $ref: "#/components/responses/NotConfigured" }
+        "503":
+          description: "The sign-in service is temporarily unavailable. Handling: retry with backoff (e.g. 1 s, 2 s, 4 s)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: Sign-in is unavailable right now. }
+
+  /realtime-session:
+    post:
+      tags: [Voice session]
+      operationId: createRealtimeSession
+      summary: Get a key for a live voice session
+      description: |
+        Returns a single-use Gemini Live **ephemeral token** in
+        `client_secret`. It must open a connection within ~120 s
+        (`expires_at`). The model, voice, instructions, turn detection,
+        transcription and tools are locked by the server inside the token;
+        the setup the client sends is ignored.
+
+        Use it immediately to open a WebSocket to `websocket_url` with
+        `?access_token=<client_secret>` (see `docs/api/README.md`). Call this
+        endpoint again for every new connection: at start, after a dropped
+        connection, and when the server sends `goAway` (Gemini closes each
+        connection after about 10 minutes).
+
+        To continue the same Gemini session on a new connection, send the
+        latest `sessionResumptionUpdate.newHandle` as `resume_handle`
+        (handles stay valid for about 2 hours). Also send the finished turns
+        so far in `history`, so context survives if the handle is no longer
+        valid; the server keeps the newest 30 turns and at most 8,000
+        characters.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RealtimeSessionRequest"
+            examples:
+              newConversation:
+                summary: Start a new conversation
+                value:
+                  timezone: Asia/Colombo
+              reconnect:
+                summary: Resume after a dropped connection or goAway
+                value:
+                  timezone: Asia/Colombo
+                  resume_handle: CiQ3ZDk1YjY4Mi1hYzE4LTQ2ZjEtOWQ1Mi0zN2I5OGE2ZTBkNTk
+                  history:
+                    - role: user
+                      text: Book the dentist for Malli on Thursday.
+                    - role: assistant
+                      text: Added one personal task. The dentist is on Thursday.
+      responses:
+        "200":
+          description: Ephemeral token for one Gemini Live WebSocket connection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RealtimeSessionResponse"
+              example:
+                client_secret: auth_tokens/3c1f9b7e2a0d4c58b6e1
+                expires_at: 1792499320
+                model: gemini-4-live
+                provider: gemini
+                websocket_url: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+        "500": { $ref: "#/components/responses/NotConfigured" }
+        "502":
+          description: "Gemini did not issue a token. Handling: retry with exponential backoff (1 s, 2 s, 4 s … max 30 s)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: Could not start a voice session }
+
+  /enroll-alias:
+    post:
+      tags: [People]
+      operationId: enrollAlias
+      summary: Turn recordings of a name into spellings
+      description: |
+        The user says a person's name a few times (the app asks for 3). Each
+        recording is transcribed and the distinct spellings come back as
+        candidates for the user to confirm, e.g. `["Amma", "Ama"]`.
+
+        Nothing is stored and the audio is discarded. Save the confirmed
+        spellings yourself in the `person_aliases` table (Data API, see
+        `docs/api/README.md`).
+
+        Results are always in English (Latin) letters; candidates in other
+        scripts are dropped, so the list can be shorter than the number of
+        clips, or empty.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/EnrollAliasRequest"
+            encoding:
+              clip:
+                contentType: audio/*
+      responses:
+        "200":
+          description: Distinct spellings, in the order first heard.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollAliasResponse"
+              example:
+                candidates: [Amma, Ama]
+        "400":
+          description: "Not multipart, wrong number of clips, or a clip is empty or over 1 MB. Handling: fix input (record again)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                notMultipart: { value: { error: Expected multipart form data } }
+                clipCount: { value: { error: Send between 1 and 5 recordings } }
+                clipSize: { value: { error: A recording is empty or too long } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+        "500": { $ref: "#/components/responses/NotConfigured" }
+        "502":
+          description: "None of the clips could be transcribed. Handling: retry once; otherwise let the user type the name."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: Could not transcribe the recordings }
+
+  /agent-tool:
+    post:
+      tags: [Tasks]
+      operationId: runAgentTool
+      summary: Run a tool the voice model asked for
+      description: |
+        Forward a function call from the voice model here, then return
+        `output` to the model (see "Tool calls" in `docs/api/README.md`).
+
+        - `name` is the function name from the model's `toolCall.functionCalls[]` item.
+        - `arguments` is the call's `args` object as-is (a JSON string is also accepted).
+        - `output` goes back to the model as the `response` of a
+          `toolResponse.functionResponses[]` item with the same `id` and `name`.
+          It is small and spoken-friendly (dates like `"Sat 24 Oct 10:00"`).
+        - `tasks` (full rows) and `deleted_ids` are for your UI, e.g. a
+          "tasks added in this conversation" panel. Never send them to the model.
+
+        Tool problems (bad arguments, unknown task id, limits) come back as
+        **200** with `output.error`, so the model can explain them to the user.
+        Queries run as the signed-in user (row-level security), so a user can
+        only touch their own tasks.
+
+        Each call handles at most 15 items. Run calls from one model response
+        **in order**, one at a time (a later call may depend on an earlier one).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentToolRequest"
+            examples:
+              addTasks:
+                summary: add_tasks
+                value:
+                  name: add_tasks
+                  arguments: '{"tasks":[{"title":"Sign Q3 report","category":"work","due_date":"2026-10-24","due_time":"10:00","priority":"high"},{"title":"Book dentist for Malli","category":"personal","due_date":"2026-10-22","person_name":"Malli"}]}'
+              listTasks:
+                summary: list_tasks
+                value:
+                  name: list_tasks
+                  arguments: '{"category":"work","from_date":"2026-10-20","to_date":"2026-10-26"}'
+              updateTasks:
+                summary: update_tasks
+                value:
+                  name: update_tasks
+                  arguments: '{"updates":[{"task_id":"6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90","due_date":"2026-10-23"}]}'
+              deleteTasks:
+                summary: delete_tasks
+                value:
+                  name: delete_tasks
+                  arguments: '{"task_ids":["6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90"]}'
+      responses:
+        "200":
+          description: Tool result. Check `output.error` for tool-level problems.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentToolResponse"
+              examples:
+                added:
+                  summary: add_tasks success
+                  value:
+                    output:
+                      added:
+                        - id: 6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90
+                          title: Sign Q3 report
+                          category: work
+                          status: open
+                          due: Sat 24 Oct 10:00
+                          priority: high
+                    tasks:
+                      - id: 6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90
+                        title: Sign Q3 report
+                        notes: null
+                        category: work
+                        status: open
+                        priority: high
+                        due_date: "2026-10-24"
+                        due_time: "10:00:00"
+                        location: null
+                        person_id: null
+                        completed_at: null
+                        created_at: "2026-10-20T08:15:02.123Z"
+                        person: null
+                duplicate:
+                  summary: add_tasks found a likely duplicate (not saved)
+                  value:
+                    output:
+                      added: []
+                      possible_duplicates:
+                        - title: Book dentist for Malli
+                          existing:
+                            id: 0b9d7e1c-3f2a-4d5b-8c6e-1a2b3c4d5e6f
+                            title: Take Malli to the dentist
+                            category: personal
+                            status: open
+                            due: Thu 22 Oct
+                            person: Malli
+                      note: Tasks in possible_duplicates were NOT saved because she already has a similar open task. Ask her briefly if it is the same task. If the same with new details, update the existing task. If different, call add_tasks again with allow_duplicate true.
+                    tasks: []
+                listed:
+                  summary: list_tasks
+                  value:
+                    output:
+                      tasks:
+                        - id: 6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90
+                          title: Sign Q3 report
+                          category: work
+                          status: open
+                          due: Sat 24 Oct 10:00
+                          priority: high
+                      more: 4
+                deleted:
+                  summary: delete_tasks
+                  value:
+                    output:
+                      deleted:
+                        - id: 6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90
+                          title: Sign Q3 report
+                    deleted_ids: [6f1c2b0e-8a3d-4c1e-9b7a-2d5e4f6a8b90]
+                toolError:
+                  summary: Tool-level error (still 200)
+                  value:
+                    output:
+                      error: tasks[0].due_date must be YYYY-MM-DD.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+
+components:
+  securitySchemes:
+    publishableKey:
+      type: apiKey
+      in: header
+      name: apikey
+      description: The project's publishable key (`sb_publishable_...`). Safe to ship in apps.
+    userToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The signed-in user's Supabase access token (from `pin-login`, refreshed by the SDK).
+
+  responses:
+    Unauthorized:
+      description: "Missing, invalid or expired access token. Handling: refresh the session (SDKs do this automatically) and retry once; if it fails again, sign the user out and back in."
+      content:
+        application/json:
+          schema: {}
+    MethodNotAllowed:
+      description: "Only POST is supported. Handling: client bug; fix the request method."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: Method not allowed }
+    NotConfigured:
+      description: "A server secret is missing (deployment problem, not a client error). Handling: do not retry; report to the maintainers."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: Server is not configured }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Human-readable message, safe to show to the user.
+
+    PinLoginRequest:
+      type: object
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          pattern: "^\\d{6}$"
+          description: The user's 6-digit PIN, as a string (keep leading zeros).
+
+    PinLoginResponse:
+      type: object
+      required: [access_token, refresh_token]
+      properties:
+        access_token:
+          type: string
+          description: "Supabase access token (JWT). Send it as `Authorization: Bearer <access_token>`."
+        refresh_token:
+          type: string
+          description: Supabase refresh token. Pass both to `auth.setSession`.
+
+    Turn:
+      type: object
+      required: [role, text]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        text:
+          type: string
+          minLength: 1
+          description: Transcript of one finished turn.
+
+    RealtimeSessionRequest:
+      type: object
+      properties:
+        history:
+          type: array
+          description: Finished turns so far, oldest first. Omit for a new conversation. Malformed turns are ignored; the newest 30 turns / 8,000 characters are used.
+          items: { $ref: "#/components/schemas/Turn" }
+        timezone:
+          type: string
+          description: The device's IANA timezone, used to resolve "today" and "Friday". Invalid or missing values fall back to `Asia/Colombo`.
+          examples: [Asia/Colombo, Europe/London]
+        resume_handle:
+          type: string
+          maxLength: 2048
+          description: The latest `sessionResumptionUpdate.newHandle` from the previous connection, to continue the same Gemini session. Omit for a new conversation. Blank or over-long values are ignored.
+
+    RealtimeSessionResponse:
+      type: object
+      required: [client_secret, expires_at, model, provider, websocket_url]
+      properties:
+        client_secret:
+          type: string
+          description: Single-use Gemini ephemeral token (`auth_tokens/...`). Use only as the `access_token` query parameter of `websocket_url`.
+        expires_at:
+          type: integer
+          description: Unix time (seconds) after which the token can no longer open a connection.
+        model:
+          type: string
+          description: Gemini Live model the session uses.
+        provider:
+          type: string
+          enum: [gemini]
+          description: Voice provider. Always `gemini`.
+        websocket_url:
+          type: string
+          format: uri
+          description: Gemini Live WebSocket endpoint to connect to, without the `access_token` query parameter.
+
+    EnrollAliasRequest:
+      type: object
+      required: [clip]
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          description: The name as typed by the user (e.g. "Amma"). Optional, but improves spelling.
+        clip:
+          type: array
+          minItems: 1
+          maxItems: 5
+          description: One form field named `clip` per recording (repeat the field). Each 1 byte – 1 MB, a few seconds long. Send the real content type; the format is detected from it.
+          items:
+            type: string
+            format: binary
+
+    EnrollAliasResponse:
+      type: object
+      required: [candidates]
+      properties:
+        candidates:
+          type: array
+          items: { type: string, maxLength: 60 }
+          description: Distinct spellings (case-insensitive), English letters only. May be empty.
+
+    AgentToolRequest:
+      type: object
+      required: [name, arguments]
+      properties:
+        name:
+          type: string
+          enum: [add_tasks, list_tasks, update_tasks, delete_tasks]
+          description: Function name from the model's `toolCall.functionCalls[]` item.
+        arguments:
+          description: The call's `args` object, forwarded unchanged. A JSON string is also accepted. Shapes per tool are `AddTasksArgs`, `ListTasksArgs`, `UpdateTasksArgs`, `DeleteTasksArgs`.
+          oneOf:
+            - type: string
+            - type: object
+
+    AgentToolResponse:
+      type: object
+      required: [output]
+      properties:
+        output:
+          type: object
+          description: |
+            Send back to the model as the `response` of the matching `toolResponse.functionResponses[]` item.
+            Shape depends on the tool: `AddTasksOutput`, `ListTasksOutput`,
+            `UpdateTasksOutput`, `DeleteTasksOutput`, or `ToolErrorOutput`.
+          additionalProperties: true
+        tasks:
+          type: array
+          description: Full rows of tasks added or changed by this call. For the client UI only.
+          items: { $ref: "#/components/schemas/Task" }
+        deleted_ids:
+          type: array
+          description: Ids of tasks deleted by this call. For the client UI only.
+          items: { type: string, format: uuid }
+
+    # --- Tool arguments (what the model sends) ---
+
+    TaskFields:
+      type: object
+      properties:
+        title: { type: string, maxLength: 120, description: "Short title starting with a verb." }
+        category: { type: string, enum: [personal, work] }
+        due_date: { type: string, format: date, description: "YYYY-MM-DD." }
+        due_time: { type: string, pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", description: "HH:MM, 24-hour. Requires due_date." }
+        priority: { type: string, enum: [normal, high], default: normal }
+        person_name: { type: string, description: "A name or alias from the user's People list; matched case-insensitively, then by first name. Unknown names are saved unlinked with a warning." }
+        location: { type: string, maxLength: 120 }
+        notes: { type: string, maxLength: 500 }
+
+    AddTasksArgs:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          minItems: 1
+          maxItems: 15
+          items:
+            allOf:
+              - $ref: "#/components/schemas/TaskFields"
+              - type: object
+                required: [title, category]
+                properties:
+                  allow_duplicate:
+                    type: boolean
+                    description: Skip the duplicate check. Only after the user confirmed it is a different task.
+
+    ListTasksArgs:
+      type: object
+      properties:
+        category: { type: string, enum: [personal, work, all], default: all }
+        status: { type: string, enum: [open, done, all], default: open }
+        from_date: { type: string, format: date }
+        to_date: { type: string, format: date }
+        include_undated: { type: boolean, default: true }
+        search: { type: string, maxLength: 60, description: "Words matched in title or notes." }
+
+    UpdateTasksArgs:
+      type: object
+      required: [updates]
+      properties:
+        updates:
+          type: array
+          minItems: 1
+          maxItems: 15
+          items:
+            description: Only the fields present change; `null` clears a field. Clearing `due_date` also clears `due_time`. `status` done sets `completed_at`.
+            allOf:
+              - $ref: "#/components/schemas/TaskFields"
+              - type: object
+                required: [task_id]
+                properties:
+                  task_id: { type: string, format: uuid }
+                  status: { type: string, enum: [open, done] }
+
+    DeleteTasksArgs:
+      type: object
+      required: [task_ids]
+      properties:
+        task_ids:
+          type: array
+          minItems: 1
+          maxItems: 15
+          items: { type: string, format: uuid }
+          description: Tasks are soft-deleted (hidden everywhere, kept in the database).
+
+    # --- Tool outputs (what goes back to the model) ---
+
+    TaskSummary:
+      type: object
+      description: Compact task for the model. Empty fields are omitted.
+      required: [id, title, category, status]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        category: { type: string, enum: [personal, work] }
+        status: { type: string, enum: [open, done] }
+        due: { type: string, description: 'Spoken-friendly, e.g. "Sat 24 Oct" or "Sat 24 Oct 10:00".' }
+        priority: { type: string, enum: [high], description: "Present only when high." }
+        person: { type: string }
+        location: { type: string }
+        notes: { type: string }
+
+    AddTasksOutput:
+      type: object
+      required: [added]
+      properties:
+        added: { type: array, items: { $ref: "#/components/schemas/TaskSummary" } }
+        possible_duplicates:
+          type: array
+          description: New tasks NOT saved because a similar open task exists (same day or undated, similar keywords).
+          items:
+            type: object
+            properties:
+              title: { type: string }
+              existing: { $ref: "#/components/schemas/TaskSummary" }
+        note: { type: string, description: "Instruction for the model when possible_duplicates is present." }
+        warnings: { type: array, items: { type: string } }
+
+    ListTasksOutput:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          maxItems: 25
+          description: Sorted by due date, then time, then creation. Undated last.
+          items: { $ref: "#/components/schemas/TaskSummary" }
+        more: { type: integer, description: "How many more tasks matched beyond the 25 returned." }
+
+    UpdateTasksOutput:
+      type: object
+      required: [updated]
+      properties:
+        updated: { type: array, items: { $ref: "#/components/schemas/TaskSummary" } }
+        not_found: { type: array, items: { type: string, format: uuid } }
+        warnings: { type: array, items: { type: string } }
+
+    DeleteTasksOutput:
+      type: object
+      required: [deleted]
+      properties:
+        deleted:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              title: { type: string }
+        not_found: { type: array, items: { type: string, format: uuid } }
+
+    ToolErrorOutput:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: "Readable problem for the model to relay, e.g. a limit or bad date." }
+
+    # --- Rows (also readable via the Data API table `tasks`) ---
+
+    Task:
+      type: object
+      required: [id, title, category, status, priority, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        notes: { type: [string, "null"] }
+        category: { type: string, enum: [personal, work] }
+        status: { type: string, enum: [open, done] }
+        priority: { type: string, enum: [normal, high] }
+        due_date: { type: [string, "null"], format: date }
+        due_time: { type: [string, "null"], description: "HH:MM:SS" }
+        location: { type: [string, "null"] }
+        person_id: { type: [string, "null"], format: uuid }
+        completed_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        person:
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                display_name: { type: string }

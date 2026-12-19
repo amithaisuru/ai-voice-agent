@@ -1,0 +1,42 @@
+$kind: http-example
+name: Distinct spellings, in the order first heard.
+request:
+  url: "{{baseUrl}}/enroll-alias"
+  method: POST
+  headers:
+    - key: apikey
+      value: <API Key>
+      description: "Added as a part of security scheme: apikey"
+    - key: Accept
+      value: application/json
+  pathVariables:
+    - key: projectRef
+      value: "{{projectRef}}"
+      description: Supabase project ref (Dashboard → Project Settings).
+  body:
+    type: formdata
+    content:
+      - type: text
+        key: clip
+        value: '["string"]'
+        contentType: audio/*
+        description: (Required) One form field named `clip` per recording (repeat the field). Each 1 byte – 1 MB, a few seconds long. Send the real content type; the format is detected from it.
+      - type: text
+        key: name
+        value: string
+        description: The name as typed by the user (e.g. "Amma"). Optional, but improves spelling.
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+    Content-Type: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "candidates": [
+          "Amma",
+          "Ama"
+        ]
+      }
+order: 1000

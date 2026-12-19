@@ -1,0 +1,33 @@
+$kind: http-example
+name: "Gemini did not issue a token. Handling: retry with exponential backoff (1 s, 2 s, 4 s … max 30 s)."
+request:
+  url: "{{baseUrl}}/realtime-session"
+  method: POST
+  headers:
+    - key: apikey
+      value: <API Key>
+      description: "Added as a part of security scheme: apikey"
+    - key: Accept
+      value: application/json
+  pathVariables:
+    - key: projectRef
+      value: "{{projectRef}}"
+      description: Supabase project ref (Dashboard → Project Settings).
+  body:
+    type: json
+    content: |-
+      {
+        "timezone": "Asia/Colombo"
+      }
+response:
+  statusCode: 502
+  statusText: Bad Gateway
+  headers:
+    Content-Type: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "error": "Could not start a voice session"
+      }
+order: 5000

@@ -1,0 +1,39 @@
+$kind: http-example
+name: "None of the clips could be transcribed. Handling: retry once; otherwise let the user type the name."
+request:
+  url: "{{baseUrl}}/enroll-alias"
+  method: POST
+  headers:
+    - key: apikey
+      value: <API Key>
+      description: "Added as a part of security scheme: apikey"
+    - key: Accept
+      value: application/json
+  pathVariables:
+    - key: projectRef
+      value: "{{projectRef}}"
+      description: Supabase project ref (Dashboard → Project Settings).
+  body:
+    type: formdata
+    content:
+      - type: text
+        key: clip
+        value: '["string"]'
+        contentType: audio/*
+        description: (Required) One form field named `clip` per recording (repeat the field). Each 1 byte – 1 MB, a few seconds long. Send the real content type; the format is detected from it.
+      - type: text
+        key: name
+        value: string
+        description: The name as typed by the user (e.g. "Amma"). Optional, but improves spelling.
+response:
+  statusCode: 502
+  statusText: Bad Gateway
+  headers:
+    Content-Type: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "error": "Could not transcribe the recordings"
+      }
+order: 6000

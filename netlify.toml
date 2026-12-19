@@ -1,0 +1,23 @@
+# Netlify deploys only the Next.js frontend. Supabase (database + Edge
+# Functions) is deployed separately with the Supabase CLI.
+#
+# Set these in Netlify → Site configuration → Environment variables:
+#   NEXT_PUBLIC_SUPABASE_URL
+#   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+# Do NOT add SUPABASE_SECRET_KEY or PIN_PEPPER here; they are only for the local
+# admin scripts (create-user, reset-pin).
+
+[build]
+  # The app lives in frontend/; paths below are relative to it.
+  base = "frontend"
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  # Next.js 16 needs Node 20.9 or newer.
+  NODE_VERSION = "22"
+
+# Netlify's Next.js runtime (server rendering, proxy.ts, caching).
+# Netlify adds it automatically for Next.js sites; declaring it pins the behaviour.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"

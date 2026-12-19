@@ -1,0 +1,39 @@
+$kind: http-request
+description: |
+  Returns a single-use Gemini Live **ephemeral token** in
+  `client_secret`. It must open a connection within ~120 s
+  (`expires_at`). The model, voice, instructions, turn detection,
+  transcription and tools are locked by the server inside the token;
+  the setup the client sends is ignored.
+
+  Use it immediately to open a WebSocket to `websocket_url` with
+  `?access_token=<client_secret>` (see `docs/api/README.md`). Call this
+  endpoint again for every new connection: at start, after a dropped
+  connection, and when the server sends `goAway` (Gemini closes each
+  connection after about 10 minutes).
+
+  To continue the same Gemini session on a new connection, send the
+  latest `sessionResumptionUpdate.newHandle` as `resume_handle`
+  (handles stay valid for about 2 hours). Also send the finished turns
+  so far in `history`, so context survives if the handle is no longer
+  valid; the server keeps the newest 30 turns and at most 8,000
+  characters.
+url: "{{baseUrl}}/realtime-session"
+method: POST
+headers:
+  Authorization: "Bearer {{accessToken}}"
+  Content-Type: application/json
+  Accept: application/json
+pathVariables:
+  - key: projectRef
+    value: "{{projectRef}}"
+    description: Supabase project ref (Dashboard → Project Settings).
+body:
+  type: json
+  content: |-
+    {
+      "timezone": "Asia/Colombo"
+    }
+settings: {}
+examples: ./.resources/Get a key for a live voice session.resources/examples
+order: 1000

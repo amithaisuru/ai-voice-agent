@@ -1,0 +1,41 @@
+$kind: http-request
+description: |
+  Signs the user in with their 6-digit PIN alone (PINs are unique per user).
+  Returns a Supabase session; pass it to `supabase.auth.setSession(...)`
+  and the SDK will refresh it from then on.
+
+  **Rate limits:** 10 failed attempts per IP and 100 failed attempts in
+  total per 15 minutes; beyond that the function answers `429`. Each
+  wrong PIN also takes about 0.6 s to answer.
+url: "{{baseUrl}}/pin-login"
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+pathVariables:
+  - key: projectRef
+    value: "{{projectRef}}"
+    description: Supabase project ref (Dashboard → Project Settings).
+body:
+  type: json
+  content: |-
+    {
+      "pin": "042817"
+    }
+auth:
+  type: apikey
+  credentials:
+    key: apikey
+    value: "{{apiKey}}"
+    in: header
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      // Saves the session token for the other requests in this collection.
+      if (pm.response.code === 200) {
+        pm.collectionVariables.set("accessToken", pm.response.json().access_token);
+      }
+settings: {}
+examples: ./.resources/Sign in with a PIN.resources/examples
+order: 1000

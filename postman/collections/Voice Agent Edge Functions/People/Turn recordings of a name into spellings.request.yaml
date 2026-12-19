@@ -1,0 +1,38 @@
+$kind: http-request
+description: |
+  The user says a person's name a few times (the app asks for 3). Each
+  recording is transcribed and the distinct spellings come back as
+  candidates for the user to confirm, e.g. `["Amma", "Ama"]`.
+
+  Nothing is stored and the audio is discarded. Save the confirmed
+  spellings yourself in the `person_aliases` table (Data API, see
+  `docs/api/README.md`).
+
+  Results are always in English (Latin) letters; candidates in other
+  scripts are dropped, so the list can be shorter than the number of
+  clips, or empty.
+url: "{{baseUrl}}/enroll-alias"
+method: POST
+headers:
+  Authorization: "Bearer {{accessToken}}"
+  Content-Type: multipart/form-data
+  Accept: application/json
+pathVariables:
+  - key: projectRef
+    value: "{{projectRef}}"
+    description: Supabase project ref (Dashboard → Project Settings).
+body:
+  type: formdata
+  content:
+    - type: text
+      key: clip
+      value: '["string"]'
+      contentType: audio/*
+      description: (Required) One form field named `clip` per recording (repeat the field). Each 1 byte – 1 MB, a few seconds long. Send the real content type; the format is detected from it.
+    - type: text
+      key: name
+      value: string
+      description: The name as typed by the user (e.g. "Amma"). Optional, but improves spelling.
+settings: {}
+examples: ./.resources/Turn recordings of a name into spellings.resources/examples
+order: 1000

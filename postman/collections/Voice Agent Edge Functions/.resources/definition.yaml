@@ -1,0 +1,39 @@
+$kind: collection
+description: |-
+  Supabase Edge Functions behind the Voice Agent: a voice-based personal
+  assistant that turns what the user says into personal and work tasks.
+
+  **This spec is the contract for client developers (web, iOS, Android).**
+  It is kept in sync with `supabase/functions/*/index.ts`; see AGENTS.md
+  for the update rules. Flows that span several calls (sign-in, the live
+  voice session, tool calls) are described step by step in
+  `docs/api/README.md`.
+
+  ## Authentication
+  Every request needs the project's **publishable key** in the `apikey`
+  header. All functions except `pin-login` also need the signed-in user's
+  **access token** (`Authorization: Bearer <access_token>`), obtained from
+  `pin-login`. Supabase client SDKs (supabase-js, supabase-swift,
+  supabase-kt, supabase_flutter) add both headers automatically when you
+  call `functions.invoke(...)` after `auth.setSession(...)`.
+
+  ## Errors
+  Failed requests return a JSON body `{ "error": "<human-readable message>" }`
+  with a 4xx/5xx status. Exception: `agent-tool` reports tool problems as
+  `200` with `output.error`, because that text is meant for the voice model.
+  Authentication failures (401) are produced by the Supabase platform or
+  the auth wrapper and may use a different JSON shape; treat any 401 as
+  "sign in again".
+variables:
+  projectRef: efojfxxexmamikeejadh
+  baseUrl: https://{{projectRef}}.supabase.co/functions/v1
+  apiKey: ""
+  accessToken: ""
+auth:
+  - id: 44e202c3-7fd9-4014-b1d7-168fadeba91d
+    type: apikey
+    name: apikey auth
+    credentials:
+      key: apikey
+      value: "{{apiKey}}"
+      in: header

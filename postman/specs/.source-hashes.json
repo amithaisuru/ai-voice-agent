@@ -1,0 +1,11 @@
+{
+  "supabase/functions/_shared/tasks.ts": "8e7499d0f22c65993a2951269952d20fea6e2584aa3ce83e5b71d1df0cb89897",
+  "supabase/functions/agent-tool/deno.json": "adb3ebbca9c3719d61e86461d181afcb8e5eceebb6e0ed8e06a8d6c1907f233f",
+  "supabase/functions/agent-tool/index.ts": "26a97a5c385cd3e9e282d9754706d7e97ce00cb4e7dc61f516bff7035048f15d",
+  "supabase/functions/enroll-alias/deno.json": "adb3ebbca9c3719d61e86461d181afcb8e5eceebb6e0ed8e06a8d6c1907f233f",
+  "supabase/functions/enroll-alias/index.ts": "05d177842eb3c82dc02a4835141e3d4de71a58e699521bf6312521592f2d1aae",
+  "supabase/functions/pin-login/deno.json": "adb3ebbca9c3719d61e86461d181afcb8e5eceebb6e0ed8e06a8d6c1907f233f",
+  "supabase/functions/pin-login/index.ts": "adc84e3a737cef3671d1bc748a99e94f7dcce77a9bc7c334152e90c2bc9dc540",
+  "supabase/functions/realtime-session/deno.json": "adb3ebbca9c3719d61e86461d181afcb8e5eceebb6e0ed8e06a8d6c1907f233f",
+  "supabase/functions/realtime-session/index.ts": "ce2cf1c32c6c51e435498888f5dfa8fd76366b2e52ebb3467c6a5b2b9a8901c2"
+}

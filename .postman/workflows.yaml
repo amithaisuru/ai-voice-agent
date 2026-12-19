@@ -1,0 +1,6 @@
+workflows:
+  syncSpecToCollection:
+    - spec: ../postman/specs/voice-agent-edge-functions.yaml
+      collection: ../postman/collections/Voice Agent Edge Functions
+      options:
+        folderStrategy: Tags

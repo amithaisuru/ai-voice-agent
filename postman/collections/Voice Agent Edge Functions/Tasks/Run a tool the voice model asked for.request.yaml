@@ -1,0 +1,40 @@
+$kind: http-request
+description: |
+  Forward a function call from the voice model here, then return
+  `output` to the model (see "Tool calls" in `docs/api/README.md`).
+
+  - `name` is the function name from the model's `toolCall.functionCalls[]` item.
+  - `arguments` is the call's `args` object as-is (a JSON string is also accepted).
+  - `output` goes back to the model as the `response` of a
+    `toolResponse.functionResponses[]` item with the same `id` and `name`.
+    It is small and spoken-friendly (dates like `"Sat 24 Oct 10:00"`).
+  - `tasks` (full rows) and `deleted_ids` are for your UI, e.g. a
+    "tasks added in this conversation" panel. Never send them to the model.
+
+  Tool problems (bad arguments, unknown task id, limits) come back as
+  **200** with `output.error`, so the model can explain them to the user.
+  Queries run as the signed-in user (row-level security), so a user can
+  only touch their own tasks.
+
+  Each call handles at most 15 items. Run calls from one model response
+  **in order**, one at a time (a later call may depend on an earlier one).
+url: "{{baseUrl}}/agent-tool"
+method: POST
+headers:
+  Authorization: "Bearer {{accessToken}}"
+  Content-Type: application/json
+  Accept: application/json
+pathVariables:
+  - key: projectRef
+    value: "{{projectRef}}"
+    description: Supabase project ref (Dashboard → Project Settings).
+body:
+  type: json
+  content: |-
+    {
+      "name": "add_tasks",
+      "arguments": "{\"tasks\":[{\"title\":\"Sign Q3 report\",\"category\":\"work\",\"due_date\":\"2026-10-24\",\"due_time\":\"10:00\",\"priority\":\"high\"},{\"title\":\"Book dentist for Malli\",\"category\":\"personal\",\"due_date\":\"2026-10-22\",\"person_name\":\"Malli\"}]}"
+    }
+settings: {}
+examples: ./.resources/Run a tool the voice model asked for.resources/examples
+order: 1000
